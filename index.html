@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>H.A.I. Sensor Readings</title>
+  <style>
+    body { font-family: system-ui; max-width: 760px; padding: 0 1rem; }
+    table { width: 100%; border-collapse: collapse; margin-top: 1rem; }
+    th, td { border-bottom: 1px solid #ddd; padding: 0.6rem; text-align: left; }
+    .status { font-size: 0.9rem; color: #555; }
+
+    /* 3 indicator rectangles */
+    .indicators {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 1.5rem;
+      margin: 1rem 0 1.5rem;
+    }
+    .indicator-card {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      padding: 0.9rem 1rem;
+      background: #fafafa;
+    }
+    .indicator-icon {
+      flex-shrink: 0;
+      border-radius: 6px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .indicator-text {
+      font-size: 1.05rem;
+      font-weight: 500;
+      word-break: break-word;
+    }
+
+    @media (max-width: 600px) {
+      .indicators {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    table { width: 100%; border-collapse: collapse; margin-top: 1rem; }
+    th, td { border-bottom: 1px solid #ddd; padding: 0.6rem; text-align: left; }
+    .status { font-size: 0.9rem; color: #555; }
+  </style>
+</head>
+
+
+  <div class="indicators">
+    <div class="indicator-card">
+      <div class="indicator-icon" id="icon-label">
+        <img id="stateimg" src="powered.svg">
+      </div>
+      <div class="indicator-text" id="latest-label">Power: --</div>
+    </div>
+
+    <div class="indicator-card">
+      <div class="indicator-icon" id="icon-temperature">
+        <img src="therm.svg">
+      </div>
+      <div class="indicator-text" id="latest-temperature">Temperature: --</div>
+    </div>
+
+    <div class="indicator-card">
+      <div class="indicator-icon" id="icon-humidity">
+        <img src="humidity.svg">
+      </div>
+      <div class="indicator-text" id="latest-humidity">Humidity: --</div>
+    </div>
+  </div>
+
+<body>
+  <h1>Data History</h1>
+  <div class="status" id="status">Loading...</div>
+
+  <table>
+    <thead>
+      <tr>
+        <th>Time</th>
+        <th>Power State</th>
+        <th>Temperature (°C)</th>
+        <th>Humidity (%)</th>
+      </tr>
+    </thead>
+    <tbody id="history-body"></tbody>
+  </table>
+
+  <script type="module">
+    import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+
+    const SUPABASE_URL = "https://ykamcrdyleikllojkfna.supabase.co";
+    const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_sLPAYxlJy4N3Kr5T0rJCvA_E0Gs2n90";
+    const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
+
+    const tbody = document.getElementById("history-body");
+    const statusEl = document.getElementById("status");
+    const latestLabelEl = document.getElementById("latest-label");
+    const latestTempEl = document.getElementById("latest-temperature");
+    const latestHumidityEl = document.getElementById("latest-humidity");
+    const seenIds = new Set();
+
+    function updateIndicators(row) {
+      if (!row) return;
+      if (row.powerstate == "good") {
+        document.getElementById('stateimg').src = "powered.svg";
+        latestLabelEl.textContent = `Power: ${"Good - House has electricity" ?? "--"}`;
+      } else {
+        document.getElementById('stateimg').src = "notpowered.svg";
+        latestLabelEl.textContent = `Power: ${"No AC power detected! House may not have electricity" ?? "--"}`;
+      }
+      latestTempEl.textContent = `Temperature: ${row.temperature ?? "--"}ºC`;
+      latestHumidityEl.textContent = `Humidity: ${row.humidity ?? "--"}%`;
+    }
+
+    function renderRow(row, prepend = false) {
+      if (row.id != null && seenIds.has(row.id)) return;
+      if (row.id != null) seenIds.add(row.id);
+
+      const tr = document.createElement("tr");
+      const timeText = row.created_at ? new Date(row.created_at).toLocaleString() : "";
+
+      const cells = [
+        timeText,
+        String(row.powerstate ?? ""),
+        String(row.temperature ?? ""),
+        String(row.humidity ?? ""),
+      ];
+
+      for (const text of cells) {
+        const td = document.createElement("td");
+        td.textContent = text;
+        tr.appendChild(td);
+      }
+
+      if (prepend && tbody.firstChild) {
+        tbody.insertBefore(tr, tbody.firstChild);
+      } else {
+        tbody.appendChild(tr);
+      }
+    }
+
+    // 1. Load existing history (newest first)
+    const { data, error } = await supabase
+      .from("sensor_readings")
+      .select("id, temperature, humidity, powerstate, created_at")
+      .order("created_at", { ascending: false })
+      .limit(100);
+
+    if (error) {
+      statusEl.textContent = `Error loading history: ${error.message}`;
+    } else {
+      if (data.length > 0) {
+        updateIndicators(data[0]);
+      }
+      data.forEach((row) => renderRow(row, false));
+      statusEl.textContent = `Loaded ${data.length} rows. Listening for live updates...`;
+    }
+
+    // 2. Subscribe to new inserts in realtime
+    supabase
+      .channel("sensor-readings-live")
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "sensor_readings" },
+        (payload) => {
+          renderRow(payload.new, true);
+          statusEl.textContent = `Live - Last update: ${new Date().toLocaleTimeString()}`;
+        }
+      )
+      .subscribe((status) => {
+        if (status === "SUBSCRIBED") {
+          statusEl.textContent = "Connected to Realtime";
+        }
+      });
+  </script>
+</body>
+</html>
